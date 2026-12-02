@@ -9,7 +9,7 @@ import type { CommandRow, Commands, WireCommand } from '../commands/service';
 import { validateResultPayload } from '../contract';
 import { FILE_KINDS, MOVE_ANSWER_REASONS, MOVE_KINDS } from '../../contract/build';
 import { newId } from '../ids';
-import { cancelOwed, detailOf, GIVE_UP_CLOSED, GIVE_UP_CLOSED_OPEN_CODES, MoveBusy, targetCancelDone, MoveStore, type ChunkState, type ChunkStateName, type Move } from './store';
+import { cancelOwed, detailOf, GIVE_UP_CLOSED, GIVE_UP_CLOSED_OPEN_CODES, MoveBusy, targetCancelDone, MoveStore, DAY_MS, type ChunkState, type ChunkStateName, type Move } from './store';
 import { eligibleTargets, precheck, type Candidate, type EligibleTarget, type PrecheckDeps } from './precheck';
 import { begin, type BeginResult } from './begin';
 import { MoveSummaries } from './summary';
@@ -58,7 +58,6 @@ export const PER_CHUNK_OVERHEAD_MS = 1000;
 export const SWITCH_OVERHEAD_S = 45;
 export const MIN_ESTIMATE_S = 60;
 export const FALLBACK_BPS = 1_000_000;
-const DAY_MS = 86_400_000;
 const SEEN_KEEP_MS = 60 * 60_000;
 // S §7: an offer not approved within 30 minutes expires (cam-proxy closes its side itself after 35). A move still
 // requested (move.open) or offered (move.offer) that long is stale too: it fails the same way (a lost result must
@@ -108,7 +107,7 @@ const canonical = (x: unknown): string => JSON.stringify(x, (_k, v) => {
 });
 // The plan as move-approve audits it: kinds, space, budget, estimate and the setting paths only, never their values.
 function planForAudit(plan: unknown): Record<string, unknown> {
-  const p = (plan && typeof plan === 'object' ? plan : {}) as Record<string, unknown>;
+  const p = (isObj(plan) ? plan : {}) as Record<string, unknown>;
   const ts = p.targetSettings;
   return {
     transfer: p.transfer, kinds: p.kinds, space: p.space, budgetS: p.budgetS, estimateS: p.estimateS,
@@ -121,14 +120,19 @@ const cameraTlsName = (proxyCameraId: string, site: string) => `${proxyCameraId}
 // Who asked, as the move row keeps it.
 const actorOf = (ev: MoveRequestEvent) => `${ev.actor.origin}:${ev.actor.label}`.slice(0, 100);
 
+const finishArgs = (m: Move, role: 'source' | 'target') => ({ v: 1, moveId: m.id, role, abandoned: m.reason !== null });
+const codeOf = (r: CommandRow) => r.outcomeCode ?? r.state;
+const bytesOf = (summary: unknown) => FILE_KINDS.reduce((n, k) => {
+  const b = (summary as Record<string, { bytes?: unknown }> | null)?.[k]?.bytes;
+  return n + (isCount(b) ? b : 0);
+}, 0);
 export function estimateS(summary: unknown, probeBps: number): number {
-  let bytes = 0;
+  const bytes = bytesOf(summary);
   let files = 0;
   let chunks = 0;
-  const s = (summary && typeof summary === 'object' ? summary : {}) as Record<string, { bytes?: unknown; files?: unknown; oldest?: unknown; newest?: unknown } | undefined>;
+  const s = (isObj(summary) ? summary : {}) as Record<string, { bytes?: unknown; files?: unknown; oldest?: unknown; newest?: unknown } | undefined>;
   for (const k of FILE_KINDS) {
     const e = s[k];
-    if (isCount(e?.bytes)) bytes += e.bytes;
     if (!isCount(e?.files) || e.files === 0) continue;
     files += e.files;
     // The kind's days (its chunks), from oldest to newest; never more than its files.
@@ -145,11 +149,6 @@ export function hostnameOf(host: string): string {
   const i = h.indexOf(':');
   return i >= 0 && h.indexOf(':', i + 1) < 0 ? h.slice(0, i) : h;
 }
-const bytesOf = (summary: unknown) => FILE_KINDS.reduce((n, k) => {
-  const b = (summary as Record<string, { bytes?: unknown }> | null)?.[k]?.bytes;
-  return n + (isCount(b) ? b : 0);
-}, 0);
-
 // The move kinds the target accepts (its offer result's optional kinds): unique MOVE_KINDS items, else null (not relayed).
 export function answerKinds(x: unknown): MoveKind[] | null {
   if (!Array.isArray(x) || x.length > MOVE_KINDS.length || new Set(x).size !== x.length) return null;
@@ -183,7 +182,7 @@ export function proposalText(settings: Record<string, unknown>, x: unknown): str
 function answerSpace(x: unknown): Record<string, unknown> | null {
   const s = x as Record<string, unknown> | null;
   if (!s || typeof s !== 'object' || !isCount(s.needed) || !isCount(s.available) || typeof s.fits !== 'boolean') return null;
-  const pk = (s.perKind && typeof s.perKind === 'object' ? s.perKind : {}) as Record<string, unknown>;
+  const pk = (isObj(s.perKind) ? s.perKind : {}) as Record<string, unknown>;
   const perKind = Object.fromEntries(FILE_KINDS.filter((k) => isCount(pk[k])).map((k) => [k, pk[k]]));
   return { needed: s.needed, available: s.available, fits: s.fits, perKind, retentionProposal: s.retentionProposal ?? null };
 }
@@ -257,7 +256,11 @@ export class Moves {
       case 'move.targets':
         return this.onTargets(proxyId, accountId, ev);
       case 'move.request':
-        this.onRequest(proxyId, accountId, ev).catch((e) => this.d.log.error({ err: e, proxyId }, 'move_request_failed'));
+        this.onRequest(proxyId, accountId, ev).catch((e) => {
+          // Not remembered: the source's re-sent request is handled (a stored row stops a duplicate anyway).
+          this.seen.delete(`r:${proxyId}:${ev.requestId}`);
+          this.d.log.error({ err: e, proxyId }, 'move_request_failed');
+        });
         return;
       case 'move.approve':
         return this.onApprove(proxyId, accountId, ev);
@@ -296,7 +299,7 @@ export class Moves {
       }
     };
     for (const m of active) {
-      try {
+      guarded(m.id, () => {
         if (UNAPPROVED.has(m.phase) && this.expired(m)) this.failMove(m, 'offer_expired');
         else {
           const p = this.prog.get(m.id);
@@ -306,9 +309,7 @@ export class Moves {
             this.resume(m.id);
           }
         }
-      } catch (e) {
-        this.d.log.error({ err: e, moveId: m.id }, 'move_tick_failed');
-      }
+      });
     }
     // Done moves whose source cleanup has not landed (ruling b): worked on only while the source is online (nothing is queued to an absent one).
     // (Each step reads its move again.)
@@ -560,7 +561,7 @@ export class Moves {
       const requestId = typeof r.result?.requestId === 'string' ? r.result.requestId : null;
       this.d.audit.write({
         actor: r.actor, action: 'move-begin', accountId: r.accountId, targetType: 'camera', targetId: cam?.id ?? null, targetLabel: cam?.camsId ?? null, outcome: ok ? 'ok' : 'failed',
-        detail: { cmdId: r.id, source: r.proxyId, ...(ok ? { requestId } : { code: r.outcomeCode ?? r.state }) },
+        detail: { cmdId: r.id, source: r.proxyId, ...(ok ? { requestId } : { code: codeOf(r) }) },
       });
       return;
     }
@@ -617,7 +618,7 @@ export class Moves {
       // The source didn't open its side: the move fails. Its answer names the source's own refusal when it is one the
       // panel can show (busy, no_site_ca, moves_not_allowed, external_cert); any other failure, and a move.open that
       // ended unknown or expired, is `internal` (the source's side, not the target's) so its page doesn't wait.
-      const code = r.outcomeCode ?? r.state;
+      const code = codeOf(r);
       this.fail(m, `open:${code}`, ANSWER_REASONS.has(code) && code !== 'not_registered' ? code : 'internal');
       return;
     }
@@ -669,7 +670,7 @@ export class Moves {
     if (r.state === 'done' && res?.accept === false) return this.reject(m, typeof res.reason === 'string' && ANSWER_REASONS.has(res.reason) ? res.reason : 'target_failed', detailOf(res.detail));
     // A2: the proxy's own command check refused it (move.receive not allowed there).
     if (r.state === 'refused' && r.outcomeCode === 'not_allowed') return this.reject(m, 'moves_not_allowed');
-    this.fail(m, r.state === 'done' ? 'bad_result' : r.outcomeCode ?? r.state, 'target_failed');
+    this.fail(m, r.state === 'done' ? 'bad_result' : codeOf(r), 'target_failed');
   }
 
   // --- approval, start, go, switch-over (plan Task 5) -------------------------------------------
@@ -733,7 +734,7 @@ export class Moves {
 
   private onStartFinal(m: Move, r: CommandRow): void {
     if (m.phase !== 'approved' || r.proxyId !== m.targetProxyId) return;
-    if (r.state !== 'done') return this.failMove(m, `start:${r.outcomeCode ?? r.state}`); // X15
+    if (r.state !== 'done') return this.failMove(m, `start:${codeOf(r)}`); // X15
     const res = r.result;
     if (!res || typeof res.publicKey !== 'string' || typeof res.leafFingerprint !== 'string' || !validateResultPayload('move.start', res)) return this.failMove(m, 'start:bad_result');
     const publicKey = res.publicKey;
@@ -747,16 +748,16 @@ export class Moves {
 
   private onGoFinal(m: Move, r: CommandRow): void {
     if (m.phase !== 'switching' || r.proxyId !== m.sourceProxyId) return;
-    if (r.state !== 'done') this.failMove(m, `go:${r.outcomeCode ?? r.state}`);
+    if (r.state !== 'done') this.failMove(m, `go:${codeOf(r)}`);
     // done: the source lets the target take the camera; the target reports `switched`.
   }
 
   private onReleaseFinal(m: Move, r: CommandRow): void {
     if (m.phase !== 'copying' || r.proxyId !== m.sourceProxyId) return;
     // After the switch-over the camera stays on the target: a failure the source answered ends the transfer (failMoveIn), never an automatic cancel.
-    if (r.state === 'failed' || r.state === 'refused') return this.failMove(m, `release:${r.outcomeCode ?? r.state}`);
+    if (r.state === 'failed' || r.state === 'refused') return this.failMove(m, `release:${codeOf(r)}`);
     // Expired or unanswered (the source away): the copy goes on; the release is sent again once the source is online (now, or resume: tick, its return).
-    if (unanswered(r) && this.online(m.sourceProxyId)) this.queueStep(m, 'release', () => this.sendRelease(m));
+    if (this.unsent(m.sourceProxyId)(r)) this.queueStep(m, 'release', () => this.sendRelease(m));
   }
 
   // The camera holder's keepDays (how long the records of an ended move stay): `finished` from the target, `cancelled` from the source.
@@ -956,21 +957,24 @@ export class Moves {
     if (m.phase === 'rejected') return this.targetCancel(m, this.cancelRetry(m));
     const cancelling = m.phase === 'cancelling';
     if (cancelling && !this.online(m.sourceProxyId)) return;
-    const { unsent, failedAgain } = this.cancelRetry(m);
+    const again = this.cancelRetry(m);
     const goSent = m.leafFingerprint !== null && this.lastCommand(m, m.sourceProxyId, 'move.go') !== null;
-    this.targetCancel(m, { unsent, failedAgain });
+    this.targetCancel(m, again);
     this.ensure(m, m.sourceProxyId, 'move.cancel', { v: 1, moveId: m.id, role: 'source', ...(goSent ? { expectedLeaf: m.leafFingerprint } : {}) }, (r) =>
-      unsent(m.sourceProxyId)(r) || failedAgain(m.sourceProxyId)(r) || (cancelling && r.state === 'done' && this.d.clock.now() - (r.finishedAt ?? 0) >= CANCEL_RECHECK_MS && this.online(m.sourceProxyId)));
+      again(m.sourceProxyId)(r) || (cancelling && r.state === 'done' && this.d.clock.now() - (r.finishedAt ?? 0) >= CANCEL_RECHECK_MS && this.online(m.sourceProxyId)));
   }
 
   // When a cancel is asked again: one that went unanswered (expired, unknown) while its proxy is online; one answered
   // failed or refused while cancelling (and a target's after the move ended), with a backoff.
   private cancelRetry(m: Move) {
     const cancelling = m.phase === 'cancelling';
-    const unsent = (p: string) => (r: CommandRow) => unanswered(r) && this.online(p);
     const retrying = (p: string) => cancelling || (p === m.targetProxyId && m.endedAt !== null);
     const failedAgain = (p: string) => (r: CommandRow) => retrying(p) && (r.state === 'failed' || r.state === 'refused') && this.online(p) && this.retryDue(m, p, 'move.cancel', CANCEL_RETRY_MS, r);
-    return { unsent, failedAgain };
+    return (p: string) => (r: CommandRow) => this.unsent(p)(r) || failedAgain(p)(r);
+  }
+  // A command that went unanswered (expired, unknown) while its proxy is online: sent again.
+  private unsent(proxyId: string) {
+    return (r: CommandRow) => unanswered(r) && this.online(proxyId);
   }
 
   // The target's cancel, with the choice for copied content (no outer transaction: reads only unless one is due).
@@ -980,8 +984,8 @@ export class Moves {
     if (m.phase === 'cancelling' && !this.online(m.sourceProxyId)) return;
     this.targetCancel(m, this.cancelRetry(m));
   }
-  private targetCancel(m: Move, { unsent, failedAgain }: ReturnType<Moves['cancelRetry']>): void {
-    this.ensure(m, m.targetProxyId, 'move.cancel', { v: 1, moveId: m.id, role: 'target', copied: m.copiedChoice === 'delete' ? 'delete' : 'age-out' }, (r) => unsent(m.targetProxyId)(r) || failedAgain(m.targetProxyId)(r));
+  private targetCancel(m: Move, again: ReturnType<Moves['cancelRetry']>): void {
+    this.ensure(m, m.targetProxyId, 'move.cancel', { v: 1, moveId: m.id, role: 'target', copied: m.copiedChoice === 'delete' ? 'delete' : 'age-out' }, again(m.targetProxyId));
   }
 
   private commandCount(m: Move, proxyId: string, command: WireCommand): number {
@@ -999,8 +1003,8 @@ export class Moves {
   // is never cancellable). In copying `copied` is ignored (ruling 18: the content is copied back), so not checked.
   cancel(actor: string, moveId: string, copied: unknown): Move {
     const m = this.store.get(moveId);
-    if (m?.phase !== 'copying' && copied !== 'delete' && copied !== 'age-out') throw new ApiError(400, 'invalid_copied');
     if (!m) throw new ApiError(404, 'not_found');
+    if (m.phase !== 'copying' && copied !== 'delete' && copied !== 'age-out') throw new ApiError(400, 'invalid_copied');
     if (!CANCELLABLE.has(m.phase)) throw new ApiError(409, 'wrong_phase');
     return tx(this.d.db, () => this.cancelIn(m, copied as 'delete' | 'age-out', { actorType: actorTypeOf(actor), actor }));
   }
@@ -1225,8 +1229,7 @@ export class Moves {
   // move.finish to both roles (A5), each until queued; one that went
   // unanswered (expired, unknown) is sent again once its proxy is online.
   private ensureFinishes(m: Move): { source: CommandRow | null; target: CommandRow | null } {
-    const unsent = (p: string) => (r: CommandRow) => unanswered(r) && this.online(p);
-    const target = this.ensure(m, m.targetProxyId, 'move.finish', { v: 1, moveId: m.id, role: 'target', abandoned: m.reason !== null }, unsent(m.targetProxyId));
+    const target = this.ensure(m, m.targetProxyId, 'move.finish', finishArgs(m, 'target'), this.unsent(m.targetProxyId));
     return { source: this.sourceFinish(m), target };
   }
 
@@ -1239,15 +1242,14 @@ export class Moves {
   private sourceFinish(m: Move): CommandRow | null {
     const src = m.sourceProxyId;
     const last = this.lastCommand(m, src, 'move.finish');
-    if (last && !(unanswered(last) && this.online(src))) return last;
-    if (!this.online(src)) return last;
+    if (!this.online(src) || (last && !unanswered(last))) return last;
     if (!this.targetFinishFinal(m)) return last;
     const rel = this.lastCommand(m, src, 'move.release');
     if (rel?.state !== 'done') {
       if (!rel || (FINAL_STATES.has(rel.state) && this.retryDue(m, src, 'move.release', RELEASE_RETRY_MS, rel))) this.ensure(m, src, 'move.release', { v: 1, moveId: m.id }, () => true);
       return last;
     }
-    return this.ensure(m, src, 'move.finish', { v: 1, moveId: m.id, role: 'source', abandoned: m.reason !== null }, () => true);
+    return this.ensure(m, src, 'move.finish', finishArgs(m, 'source'), () => true);
   }
 
   // The target's newest finish is final: answered (done, failed, refused) or gone unanswered (expired, unknown); or it
@@ -1309,7 +1311,7 @@ export class Moves {
   private cleanupDetail(src: CommandRow | null, pending: boolean): Record<string, unknown> {
     if (pending) return { cleanup: 'pending' };
     const deleted = src?.state === 'done' && src.result?.deleted && typeof src.result.deleted === 'object' ? src.result.deleted : undefined;
-    const cleanupCode = !src ? 'not_queued' : src.state !== 'done' ? (src.outcomeCode ?? src.state) : null;
+    const cleanupCode = !src ? 'not_queued' : src.state !== 'done' ? (codeOf(src)) : null;
     return { cleanup: src?.state === 'done' ? 'done' : 'not-done', ...(cleanupCode ? { cleanupCode } : {}), ...(deleted ? { deleted } : {}) };
   }
 
@@ -1333,13 +1335,13 @@ export class Moves {
   private targetCleanupStep(m0: Move): void {
     const m = this.store.get(m0.id);
     if (!m || !m.targetCleanupPending || !this.online(m.targetProxyId)) return;
-    const fin = this.ensure(m, m.targetProxyId, 'move.finish', { v: 1, moveId: m.id, role: 'target', abandoned: m.reason !== null }, unanswered);
+    const fin = this.ensure(m, m.targetProxyId, 'move.finish', finishArgs(m, 'target'), unanswered);
     if (!fin || !answered(fin)) return;
     tx(this.d.db, () => {
       if (!this.store.get(m.id)?.targetCleanupPending) return;
       const mv = this.store.setPhase(m.id, 'done', { targetCleanupPending: false });
       this.audit(mv, 'move-done', 'ok', {
-        phase: 'done', followUp: true, role: 'target', cleanupAt: this.d.clock.now(), targetCleanup: fin.state === 'done' ? 'done' : 'not-done', ...(fin.state !== 'done' ? { targetCleanupCode: fin.outcomeCode ?? fin.state } : {}),
+        phase: 'done', followUp: true, role: 'target', cleanupAt: this.d.clock.now(), targetCleanup: fin.state === 'done' ? 'done' : 'not-done', ...(fin.state !== 'done' ? { targetCleanupCode: codeOf(fin) } : {}),
       }, { actorType: 'proxy', actor: m.targetProxyId });
     });
   }

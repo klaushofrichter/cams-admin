@@ -105,6 +105,18 @@ describe('move targets', () => {
 
 describe('move request, pre-approval bounds', () => {
   const BOUNDS = { transfer: true, kinds: ['clips', 'stills'], space: 'fit', maxBudgetS: 3600 };
+  it('a request that threw is not remembered: the re-sent one is handled', async () => {
+    const src = await proxy();
+    const tgt = await proxy();
+    camera(src);
+    const spy = vi.spyOn(s.built.registry, 'cameraOnProxy').mockImplementationOnce(() => { throw new Error('boom'); });
+    const requestId = request(src, tgt.proxyId);
+    await until(() => spy.mock.calls.length === 1, 5000, 'first try');
+    request(src, tgt.proxyId, { requestId });
+    const a = await answerOf(src, requestId);
+    expect(a.requestId).toBe(requestId);
+    spy.mockRestore();
+  });
   it('request with bounds stores them and the view shows autoApprove', async () => {
     const src = await proxy();
     const tgt = await proxy();

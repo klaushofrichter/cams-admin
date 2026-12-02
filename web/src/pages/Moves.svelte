@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { api, errorText, ApiFailure } from '../lib/api';
   import { coalesced, live } from '../lib/live';
-  import { blockingMove, cancelable, etaText, phaseClass, phaseReason, phaseText, presummaryErrorText, presummaryLines, presummarySpaceText, progressText, refusalLine, refusalText, startBody, cameraLabel, beginOutcomeText } from '../lib/moves';
+  import { latestOnly, blockingMove, cancelable, etaText, phaseClass, phaseReason, phaseText, presummaryErrorText, presummaryLines, presummarySpaceText, progressText, refusalLine, refusalText, startBody, cameraLabel, beginOutcomeText } from '../lib/moves';
   import { waitCommand } from '../lib/config';
   import MoveDetail from '../components/MoveDetail.svelte';
   import FirewallLines from '../components/FirewallLines.svelte';
@@ -81,11 +81,13 @@
   });
   const firewall = $derived(targetProfile && cameraId && targetProfile.id === targetId ? moveFirewall(targetName, targetProfile.profile, cameras.find((c) => c.id === cameraId)?.host) : null);
   const blocked = $derived(blockingMove(items, sourceId, targetId));
+  const starts = latestOnly();
   async function start(e: Event) {
     e.preventDefault();
     // A double click (or Enter twice) sends one request: the button stays disabled until it settles.
     if (sending) return;
     sending = true; startError = ''; startOk = '';
+    const mine = starts.next();
     try {
       const out = await api('POST', '/moves', startBody(sourceId, targetId, cameraId));
       const fixed = (out.fixed ?? []).length ? ` cams-admin fixed: ${out.fixed.map((f: any) => f.rule).join(', ')}.` : '';
@@ -95,7 +97,7 @@
       const acc = accountId;
       void waitCommand(() => api('GET', `/accounts/${acc}/commands/${out.commandId}`), 16 * 60_000, 3000).then((row) => {
         const text = beginOutcomeText(row);
-        if (text) { startOk = ''; startError = text; }
+        if (text && starts.isLatest(mine)) { startOk = ''; startError = text; }
       }).catch(() => {});
     } catch (err) { startError = err instanceof ApiFailure && err.body ? refusalText(err.body) : errorText(err); }
     finally { sending = false; }

@@ -1,6 +1,6 @@
 import { FILE_KINDS } from '../../contract/build';
 import type { Profile } from '../status/profile';
-import { isCount } from '../validate';
+import { isCount, isObj } from '../validate';
 
 // The space a move needs against what the target reports (proxy profile design §3, "space"): not a precheck
 // rule. cams-admin first knows the content size when the source's move.request arrives with its summary; then it
@@ -18,7 +18,7 @@ const count = (x: unknown): number => (isCount(x) ? x : 0);
 
 export function spaceCheck(summary: unknown, p: Profile | null | undefined, caps: KindCaps, now: number): SpaceCheck | null {
   if (!p || p.storage.budgetBytes === null || p.storage.usedBytes === null) return null;
-  const s = (summary && typeof summary === 'object' ? summary : {}) as Record<string, { bytes?: unknown } | undefined>;
+  const s = (isObj(summary) ? summary : {}) as Record<string, { bytes?: unknown } | undefined>;
   const needBytes = FILE_KINDS.reduce((n, k) => n + count(s[k]?.bytes), 0);
   const leftBytes = Math.max(0, p.storage.budgetBytes - p.storage.usedBytes);
   const overCaps = FILE_KINDS.flatMap((k) => {
