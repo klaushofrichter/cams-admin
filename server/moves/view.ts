@@ -2,7 +2,7 @@ import { stmt, type Db } from '../db/open';
 import type { MoveBounds, MoveCheck } from './types';
 import type { Move, ChunkState, ChunkStateName } from './store';
 import type { SpaceCheck } from './space';
-import { isCount } from '../validate';
+import { isCount, isObj } from '../validate';
 import { answerProposal } from './common';
 
 // What the API shows of a move. Never the token, its hash, the target's
@@ -79,7 +79,7 @@ const count = (x: unknown): number | null => (isCount(x) ? x : null);
 export function moveContent(m: Pick<Move, 'plan' | 'bounds' | 'summary'>, chunks: ChunkState[], perKind: Record<string, unknown> = {}): Content {
   const plan = m.plan && typeof m.plan === 'object' && Array.isArray((m.plan as { kinds?: unknown }).kinds) ? (m.plan as { transfer?: unknown; kinds: unknown[] }) : null;
   const pick = plan ? { transfer: plan.transfer !== false, kinds: plan.kinds } : m.bounds ? { transfer: m.bounds.transfer, kinds: m.bounds.kinds as unknown[] } : null;
-  const summary = (m.summary && typeof m.summary === 'object' ? m.summary : {}) as Record<string, { files?: unknown; bytes?: unknown; rows?: unknown } | undefined>;
+  const summary = (isObj(m.summary) ? m.summary : {}) as Record<string, { files?: unknown; bytes?: unknown; rows?: unknown } | undefined>;
   return {
     basis: plan ? 'plan' : m.bounds ? 'bounds' : null,
     kinds: KIND_ORDER.filter((k) => k !== 'ptz' || !!plan?.kinds.includes('ptz')).map((k) => {

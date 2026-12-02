@@ -5,3 +5,6 @@ then empties it on `main`.
 
 ## [Unreleased]
 
+
+### Changed
+- Internal cleanup, no visible change: the camera-move service shares a few helpers instead of repeating them.
