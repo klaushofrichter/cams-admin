@@ -85,8 +85,9 @@ const toMove = (r: Row): Move => ({
   space: dec(r.space ?? null),
 });
 
+export const DAY_MS = 86_400_000;
 // How long a cancelled switched-over move without a return waits past its keep time.
-export const RETURN_GRACE_MS = 86_400_000;
+export const RETURN_GRACE_MS = DAY_MS;
 
 // Both sides of a given-up return (a `moves` row in the outer query) are closed: each answered its abandoned finish
 // (done, failed or refused), or the new proxy (the return's source) refused its latest move.return.open as a proxy

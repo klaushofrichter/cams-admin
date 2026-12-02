@@ -20,6 +20,12 @@ const PHASES: Record<string, string> = {
   returned: 'copied back',
 };
 // A given-up copy back did not copy back: its phase reads as the reason.
+// A token per start of an action: only the newest start may still update the page when a slow answer comes in.
+export function latestOnly() {
+  let n = 0;
+  return { next: () => ++n, isLatest: (t: number) => t === n };
+}
+
 export const phaseText = (p: string, reason?: string | null): string => (p === 'returned' && reason === 'given_up' ? 'copy back given up' : PHASES[p] ?? p);
 
 export function phaseClass(p: string): string {
