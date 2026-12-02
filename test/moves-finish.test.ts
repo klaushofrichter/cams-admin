@@ -465,6 +465,8 @@ describe('cancel', () => {
     expect(apiErr(() => s.built.moves.endTransfer(ACTOR, a.m.id))).toEqual({ status: 409, code: 'wrong_phase' });
     expect(apiErr(() => s.built.moves.cancel(ACTOR, 'mv_00000000000000000000', 'delete'))).toEqual({ status: 404, code: 'not_found' });
     expect(apiErr(() => s.built.moves.cancel(ACTOR, a.m.id, 'keep' as any))).toEqual({ status: 400, code: 'invalid_copied' });
+    // An unknown move is 404 whatever `copied` says.
+    expect(apiErr(() => s.built.moves.cancel(ACTOR, 'mv_00000000000000000000', 'keep' as any))).toEqual({ status: 404, code: 'not_found' });
   });
 
   it('cancel in cleaning is refused 409', async () => {

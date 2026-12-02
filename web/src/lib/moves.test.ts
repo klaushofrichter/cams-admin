@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { blockingMove, cancelable, etaText, phaseClass, phaseText, progressText, reasonText, boundsText, startBody, refusalText, cameraLabel, activeMoves, activeLine, checkText, endLabel, canGiveUp, phaseReason, refusedByText, refusalLine, contentLine, contentBasisText, canDelete, presummaryLines, presummarySpaceText, presummaryErrorText, beginOutcomeText, proposalText } from './moves';
+import { latestOnly, blockingMove, cancelable, etaText, phaseClass, phaseText, progressText, reasonText, boundsText, startBody, refusalText, cameraLabel, activeMoves, activeLine, checkText, endLabel, canGiveUp, phaseReason, refusedByText, refusalLine, contentLine, contentBasisText, canDelete, presummaryLines, presummarySpaceText, presummaryErrorText, beginOutcomeText, proposalText } from './moves';
 
 const PHASES = ['requested', 'offered', 'awaiting-approval', 'approved', 'switching', 'copying', 'cleaning', 'done', 'rejected', 'cancelling', 'cancelled', 'failed', 'returning', 'returned'];
+
+describe('latestOnly', () => {
+  it('only the newest token is current', () => {
+    const l = latestOnly();
+    const a = l.next();
+    const b = l.next();
+    expect(l.isLatest(a)).toBe(false);
+    expect(l.isLatest(b)).toBe(true);
+  });
+});
 
 describe('moves (UI text)', () => {
   it('phaseText covers every phase', () => {

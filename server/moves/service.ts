@@ -256,7 +256,11 @@ export class Moves {
       case 'move.targets':
         return this.onTargets(proxyId, accountId, ev);
       case 'move.request':
-        this.onRequest(proxyId, accountId, ev).catch((e) => this.d.log.error({ err: e, proxyId }, 'move_request_failed'));
+        this.onRequest(proxyId, accountId, ev).catch((e) => {
+          // Not remembered: the source's re-sent request is handled (a stored row stops a duplicate anyway).
+          this.seen.delete(`r:${proxyId}:${ev.requestId}`);
+          this.d.log.error({ err: e, proxyId }, 'move_request_failed');
+        });
         return;
       case 'move.approve':
         return this.onApprove(proxyId, accountId, ev);
@@ -999,8 +1003,8 @@ export class Moves {
   // is never cancellable). In copying `copied` is ignored (ruling 18: the content is copied back), so not checked.
   cancel(actor: string, moveId: string, copied: unknown): Move {
     const m = this.store.get(moveId);
-    if (m?.phase !== 'copying' && copied !== 'delete' && copied !== 'age-out') throw new ApiError(400, 'invalid_copied');
     if (!m) throw new ApiError(404, 'not_found');
+    if (m.phase !== 'copying' && copied !== 'delete' && copied !== 'age-out') throw new ApiError(400, 'invalid_copied');
     if (!CANCELLABLE.has(m.phase)) throw new ApiError(409, 'wrong_phase');
     return tx(this.d.db, () => this.cancelIn(m, copied as 'delete' | 'age-out', { actorType: actorTypeOf(actor), actor }));
   }
