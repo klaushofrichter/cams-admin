@@ -169,6 +169,8 @@ describe('tokens', () => {
     const c = T().confirmRestore(ACTOR, acc, prx);
     expect(c.commandId).toMatch(/^cmd_/);
     await until(() => client.tokensRevision === 51);
+    // cams-admin learns the applied revision from the proxy's next report, a moment later.
+    await until(() => T().list(acc, prx).appliedRevision === 51, 5000, 'applied revision 51 reported');
     expect(T().list(acc, prx)).toMatchObject({ ahead: null, revision: 51, appliedRevision: 51 });
     expect(audit('command-create').filter((d) => d.reason === 'restore-confirmed')).toHaveLength(1);
     const r = T().issue(ACTOR, acc, prx, { kind: 'client', label: 'after restore' });
