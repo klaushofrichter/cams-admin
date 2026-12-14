@@ -36,20 +36,20 @@
     "ws": "^8.23.1"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/cookie-parser": "^1.4.10",
     "@types/express": "^5.0.6",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/supertest": "^7.2.1",
     "@types/ws": "^8.18.2",
-    "jsdom": "^31.0.1",
+    "jsdom": "^31.2.0",
     "qrcode-generator": "2.0.4",
     "supertest": "^7.3.2",
     "svelte": "^5.60.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1",
+    "vite": "^8.4.2",
     "vitest": "^5.1.2"
   }
 }
