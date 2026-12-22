@@ -36,8 +36,12 @@ describe('viewer token format', () => {
     const counts = new Map<string, number>();
     for (let i = 0; i < 2000; i++) for (const c of newViewerToken().slice(4)) counts.set(c, (counts.get(c) ?? 0) + 1);
     expect(counts.size).toBe(62);
-    // 44 000 characters: about 710 each; a modulo bias would put the first 8 near 850.
-    for (const [c, n] of counts) expect(n, c).toBeLessThan(820);
+    // 44 000 characters: about 710 each (σ ≈ 26). A modulo bias (256 % 62 = 8) would put
+    // '0'–'7' near 859 each. Their average has σ ≈ 9, so 760 (+5.4σ) catches the bias
+    // without failing by chance; the per-character bound (+6.4σ) only catches gross errors.
+    const first8 = [...'01234567'].reduce((s, c) => s + (counts.get(c) ?? 0), 0) / 8;
+    expect(first8).toBeLessThan(760);
+    for (const [c, n] of counts) expect(n, c).toBeLessThan(880);
   });
 });
 
